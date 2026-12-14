@@ -1,0 +1,8 @@
+school_id,ward_id,school_name,total_enrollment,student_capacity,teacher_count,data_source
+sch_101,rajapuram,Rajapuram Govt High School,450,400,12,sample_pilot_udise_schema
+sch_102,rajapuram,Rajapuram Primary,200,300,8,sample_pilot_udise_schema
+sch_201,old_city,Old City Boys School,800,600,20,sample_pilot_udise_schema
+sch_301,new_market,Market Public School,350,500,15,sample_pilot_udise_schema
+sch_401,green_valley,Valley View High,1200,1000,40,sample_pilot_udise_schema
+sch_501,riverside,Riverside Primary,150,200,5,sample_pilot_udise_schema
+sch_601,gachibowli,Gachibowli Govt High School,620,650,22,sample_pilot_udise_schema

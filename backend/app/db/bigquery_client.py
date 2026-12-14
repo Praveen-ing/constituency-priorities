@@ -154,6 +154,11 @@ def insert_submission(row: dict[str, Any]) -> str:
     # SQLite fallback
     conn = _get_sqlite_conn()
     content_val = row.get("content") or row.get("translated_text") or row.get("original_content") or ""
+    urgency_val = row.get("urgency_score")
+    if urgency_val is None:
+        urgency_val = row.get("urgency")
+    if urgency_val is None:
+        urgency_val = 0.5
     conn.execute(
         """INSERT OR REPLACE INTO submissions
            (id, media_type, content, original_language, source, theme, ward_id,
@@ -165,7 +170,7 @@ def insert_submission(row: dict[str, Any]) -> str:
             row.get("id"), row.get("media_type", "text"), content_val,
             row.get("original_language", "en"), row.get("source", "web"),
             row.get("theme"), row.get("ward_id"),
-            row.get("urgency_score", 0.5), row.get("sentiment_score", 0.0),
+            float(urgency_val), row.get("sentiment_score", 0.0),
             row.get("quality_score"),
             json.dumps(row.get("quality_suggestions")) if row.get("quality_suggestions") else None,
             1 if row.get("is_anonymous") else 0, row.get("created_at"),
@@ -274,11 +279,12 @@ def get_priorities(constituency: str | None = None, limit: int = 20) -> list[dic
 
 
 def upsert_priority(row: dict[str, Any]) -> None:
-    row.setdefault("priority_id", str(uuid.uuid4()))
+    explicit_id = row.get("priority_id")
     row.setdefault("computed_at", datetime.now(timezone.utc).isoformat())
 
     if _use_bigquery():
         try:
+            row.setdefault("priority_id", str(uuid.uuid4()))
             client = get_bq_client()
             from google.cloud import bigquery
             errors = client.insert_rows_json(_table("priorities"), [row])
@@ -288,8 +294,20 @@ def upsert_priority(row: dict[str, Any]) -> None:
         except Exception as e:
             logger.warning("BigQuery upsert_priority failed, using SQLite: %s", e)
 
-    # SQLite fallback
+    # SQLite fallback — reuse existing priority_id for (theme_id, ward_id) to avoid duplicates
     conn = _get_sqlite_conn()
+    if not explicit_id and row.get("theme_id") and row.get("ward_id"):
+        existing = conn.execute(
+            "SELECT priority_id FROM priorities WHERE theme_id = ? AND ward_id = ?",
+            (row["theme_id"], row["ward_id"]),
+        ).fetchone()
+        if existing:
+            row["priority_id"] = existing["priority_id"]
+        else:
+            row["priority_id"] = f"{row['theme_id']}__{row['ward_id']}"
+    else:
+        row.setdefault("priority_id", str(uuid.uuid4()))
+
     conn.execute(
         """INSERT OR REPLACE INTO priorities
            (priority_id, theme_id, ward_id, gap_score, citizen_volume_norm,
@@ -308,6 +326,79 @@ def upsert_priority(row: dict[str, Any]) -> None:
     )
     conn.commit()
     conn.close()
+
+
+def replace_priorities(rows: list[dict[str, Any]]) -> None:
+    """Replace the active ranked priorities table atomically in SQLite (or insert in BigQuery)."""
+    if not rows:
+        return
+    if _use_bigquery():
+        for row in rows:
+            upsert_priority(row)
+        return
+
+    conn = _get_sqlite_conn()
+    conn.execute("DELETE FROM priorities")
+    now = datetime.now(timezone.utc).isoformat()
+    for row in rows:
+        pid = row.get("priority_id") or f"{row.get('theme_id')}__{row.get('ward_id')}"
+        conn.execute(
+            """INSERT OR REPLACE INTO priorities
+               (priority_id, theme_id, ward_id, gap_score, citizen_volume_norm,
+                urgency_norm, data_deficit_norm, population_norm, justification,
+                rank, submission_count, elapsed_ms, accelerated, computed_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                pid, row.get("theme_id"), row.get("ward_id"),
+                row.get("gap_score", 0.0), row.get("citizen_volume_norm", 0.0),
+                row.get("urgency_norm", 0.0), row.get("data_deficit_norm", 0.0),
+                row.get("population_norm", 0.0), row.get("justification", ""),
+                row.get("rank", 99), row.get("submission_count", 0),
+                row.get("elapsed_ms", 0), 1 if row.get("accelerated") else 0,
+                row.get("computed_at", now),
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+
+def get_ward_theme_stats() -> list[dict]:
+    """Aggregate citizen submissions per (theme, ward_id) pair for Gap Score calculation."""
+    if _use_bigquery():
+        try:
+            client = get_bq_client()
+            query = f"""
+                SELECT theme,
+                       COALESCE(ward_id, 'unknown') AS ward_id,
+                       CAST(ROUND(SUM(CASE WHEN is_duplicate = TRUE THEN 0.3 ELSE 1.0 END)) AS INT64) AS submission_count,
+                       COUNT(*) AS raw_count,
+                       AVG(COALESCE(urgency_score, 0.5)) AS mean_urgency
+                FROM `{_table("submissions")}`
+                WHERE theme IS NOT NULL
+                GROUP BY theme, ward_id
+                ORDER BY submission_count DESC
+            """
+            job = client.query(query)
+            return [dict(row) for row in job.result()]
+        except Exception as e:
+            logger.warning("BigQuery get_ward_theme_stats failed, using SQLite: %s", e)
+
+    conn = _get_sqlite_conn()
+    rows = conn.execute(
+        """
+        SELECT theme,
+               COALESCE(ward_id, 'unknown') AS ward_id,
+               MAX(1, CAST(ROUND(SUM(CASE WHEN is_duplicate = 1 THEN 0.3 ELSE 1.0 END)) AS INTEGER)) AS submission_count,
+               COUNT(*) AS raw_count,
+               AVG(COALESCE(urgency_score, 0.5)) AS mean_urgency
+        FROM submissions
+        WHERE theme IS NOT NULL AND TRIM(theme) != ''
+        GROUP BY theme, COALESCE(ward_id, 'unknown')
+        ORDER BY submission_count DESC
+        """
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
 
 
 def get_theme_stats() -> list[dict]:
