@@ -22,6 +22,7 @@ export default function VoiceRecorder({ lang, onBack, onSubmitted, userId }: Pro
   const chunksRef = useRef<BlobPart[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [qualityCheck, setQualityCheck] = useState<{score: number, suggestions: string[]} | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -99,7 +100,10 @@ export default function VoiceRecorder({ lang, onBack, onSubmitted, userId }: Pro
           }),
         });
         const qualityData = await checkRes.json();
-        
+        if (qualityData.fallback_message) {
+          setFallbackNotice(qualityData.fallback_message);
+        }
+
         if (qualityData.score < 65) {
           setQualityCheck(qualityData);
           setState("recorded");
@@ -125,6 +129,9 @@ export default function VoiceRecorder({ lang, onBack, onSubmitted, userId }: Pro
         }),
       });
       const data = await res.json();
+      if (data.fallback_message) {
+        setFallbackNotice(data.fallback_message);
+      }
       onSubmitted(data.id);
     } catch {
       alert("Submission failed. Please try again.");
@@ -182,6 +189,11 @@ export default function VoiceRecorder({ lang, onBack, onSubmitted, userId }: Pro
       {state === "recorded" && audioUrl && (
         <div className="w-full flex flex-col gap-3">
           <audio controls src={audioUrl} className="w-full rounded-lg mb-2" />
+          {fallbackNotice && (
+            <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+              {fallbackNotice}
+            </p>
+          )}
           
           {qualityCheck && (
             <QualityWarning

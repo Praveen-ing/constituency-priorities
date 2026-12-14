@@ -11,6 +11,7 @@ from fastapi.responses import PlainTextResponse
 
 from app.api.submissions import _process_submission_background
 from app.db.bigquery_client import insert_submission
+from app.ingestion.image_pipeline import process_image
 from app.ingestion.text_pipeline import process_text
 from app.nlp.classify import classify_submission
 from app.nlp.extract_entities import extract_entities
@@ -44,10 +45,20 @@ async def twilio_webhook(
     translated_text = process_text(Body) if Body else ""
 
     # Handle media (image) if present
+    extra_fields: dict = {}
     if MediaUrl0 and "image" in MediaContentType0:
         media_type = "image"
         content = MediaUrl0
-        translated_text = f"[Image submitted via {source}]"
+        if MediaUrl0.startswith("gs://"):
+            img_result = process_image(MediaUrl0)
+            translated_text = img_result["translated_text"]
+            extra_fields = {
+                "theme": img_result["theme"],
+                "urgency": img_result["urgency"],
+                "facility_type": img_result["facility_type"],
+            }
+        else:
+            translated_text = f"Image submitted via {source} (manual review required)"
 
     row = {
         "id": submission_id,
@@ -57,6 +68,7 @@ async def twilio_webhook(
         "original_language": "unknown",
         "translated_text": translated_text,
         "source": source,
+        **extra_fields,
     }
 
     insert_submission(row)
