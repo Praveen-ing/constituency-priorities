@@ -887,12 +887,12 @@ All components are in `frontend/app/dashboard/components/` and `frontend/app/cit
 #### `<PhotoSubmit />`
 
 **File:** `frontend/app/citizen/components/PhotoSubmit.tsx`
-**Description:** Drag-and-drop photo upload, preview, mock AI analysis animation, and submit.
+**Description:** Drag-and-drop photo upload, preview, Gemini 2.5 Flash multimodal analysis (with explicit fallback notice when unconfigured), and submit.
 
 #### `<LowLiteracyFlow />`
 
 **File:** `frontend/app/citizen/components/LowLiteracyFlow.tsx`
-**Description:** Icon-based submission: 12 civic issue icons + 3 urgency levels.
+**Description:** Icon-based submission: 8 civic issue icons + 3 urgency levels.
 
 #### `<LanguageSelector />`
 
@@ -1349,12 +1349,11 @@ NVIDIA cuDF requires a CUDA-enabled GPU. If you don't have one, this is expected
 The code gracefully falls back to pandas:
 
 ```python
-try:
-    import cudf.pandas
-    cudf.pandas.install()
-    _gpu_available = True
-except ImportError:
-    _gpu_available = False  # Falls back to standard pandas, no crash
+# backend/app/scoring/gap_score_rapids.py
+gpu_ok, info = is_cudf_gpu_available()
+if not gpu_ok:
+    # Falls back to standard pandas CPU mode, no crash
+    df_lib = pd
 ```
 
 ---

@@ -1,5 +1,6 @@
 """API integration tests using FastAPI TestClient with an isolated SQLite DB."""
 import base64
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -14,7 +15,12 @@ def isolated_client(tmp_path, monkeypatch):
     db_file = tmp_path / "test_integration.sqlite3"
     monkeypatch.setattr(bigquery_client, "_DB_PATH", str(db_file))
     bigquery_client._ensure_sqlite_schema()
-    return TestClient(app)
+
+    hs_file = Path(__file__).resolve().parents[1] / "data" / "health_score.json"
+    orig_hs = hs_file.read_text(encoding="utf-8") if hs_file.exists() else None
+    yield TestClient(app)
+    if orig_hs is not None:
+        hs_file.write_text(orig_hs, encoding="utf-8")
 
 
 def test_health_endpoint(isolated_client):
