@@ -9,7 +9,7 @@ import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import submissions, themes, priorities, webhooks, chat
+from app.api import chat, priorities, submissions, themes, webhooks
 from app.config import get_settings
 
 # ── Logging ──────────────────────────────────────────────────────────────────

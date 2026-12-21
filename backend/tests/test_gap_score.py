@@ -2,11 +2,9 @@
 Unit tests for gap_score.py — CRITICAL: every function must have test coverage.
 The Gap Score formula is our core technical IP — judges will probe it.
 """
-import pytest
 
 from app.scoring.gap_score import (
     GapScoreInput,
-    GapScoreResult,
     _normalize_deficit,
     _normalize_population,
     _normalize_urgency,
@@ -14,7 +12,6 @@ from app.scoring.gap_score import (
     batch_compute_and_rank,
     compute_gap_score,
 )
-
 
 # ── Normalization function tests ──────────────────────────────────────────────
 

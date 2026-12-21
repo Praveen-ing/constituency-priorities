@@ -1,5 +1,5 @@
 """
-Entity extraction: location geocoding via Gemini Flash + Google Maps.
+Entity extraction: location geocoding via Gemini 2.5 Flash + Google Maps.
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ class EntityResult:
 def _geocode(location: str, constituency: str, state: str) -> tuple[float | None, float | None]:
     """Geocode a location string using the Google Maps Geocoding API."""
     settings = get_settings()
-    if not settings.maps_api_key:
+    if not settings.maps_api_key or settings.maps_api_key == "your_google_maps_api_key":
         return None, None
 
     query = f"{location}, {constituency}, {state}, India"
@@ -58,37 +58,40 @@ def extract_entities(text: str, location_hint: str | None = None) -> EntityResul
     then geocode the primary location.
     """
     settings = get_settings()
-    genai.configure(api_key=settings.gemini_api_key)
-    model = genai.GenerativeModel(
-        model_name=settings.gemini_flash_model,
-        generation_config=genai.types.GenerationConfig(
-            temperature=0.0,
-            response_mime_type="application/json",
-        ),
-    )
-
-    prompt = EXTRACT_LOCATION_PROMPT.format(
-        submission_text=text,
-        constituency=settings.pilot_constituency,
-        state=settings.pilot_state,
-    )
-
     locations: list[str] = []
     primary_location: str | None = location_hint
 
-    try:
-        response = model.generate_content(prompt)
-        data = json.loads(response.text.strip())
-        locations = data.get("locations", [])
-        primary_location = data.get("primary_location") or location_hint
-    except Exception as exc:
-        logger.warning("Entity extraction failed: %s", exc)
+    api_key = settings.gemini_api_key
+    if api_key and api_key.strip() and api_key.strip() != "your_gemini_api_key":
+        genai.configure(api_key=api_key)
+        model = genai.GenerativeModel(
+            model_name=settings.gemini_flash_model,
+            generation_config=genai.types.GenerationConfig(
+                temperature=0.0,
+                response_mime_type="application/json",
+            ),
+        )
+
+        prompt = EXTRACT_LOCATION_PROMPT.format(
+            submission_text=text,
+            constituency=settings.pilot_constituency,
+            state=settings.pilot_state,
+        )
+
+        try:
+            response = model.generate_content(prompt)
+            data = json.loads(response.text.strip())
+            locations = data.get("locations", [])
+            primary_location = data.get("primary_location") or location_hint
+        except Exception as exc:
+            logger.warning("Entity extraction failed: %s", exc)
+    else:
+        logger.debug("GEMINI_API_KEY not configured — using location_hint only")
 
     lat, lng = None, None
     if primary_location:
         lat, lng = _geocode(primary_location, settings.pilot_constituency, settings.pilot_state)
 
-    # ward_id: simplified — use location name as ward slug for now
     ward_id = primary_location.lower().replace(" ", "_") if primary_location else None
 
     return EntityResult(

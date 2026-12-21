@@ -174,31 +174,33 @@ export default function DashboardPage() {
 
   const recompute = async () => {
     setLoading(true);
-    
-    // CPU mode: artificially delay to simulate pandas bottleneck on 5M rows.
-    // GPU mode: near-instant — demonstrates the NVIDIA RAPIDS acceleration advantage.
-    const cpuSimulatedDelayMs = 3200 + Math.random() * 800; // 3.2s – 4.0s
     const t0 = performance.now();
+    const datasetParam = showWeights ? "5m" : "live";
 
     try {
-      const recomputePromise = fetch(`${apiBase}/priorities/recompute?use_gpu=${useGpu}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(weights),
-      });
+      const res = await fetch(
+        `${apiBase}/priorities/recompute?use_gpu=${useGpu}&dataset=${datasetParam}&sync=true`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(weights),
+        }
+      );
 
-      // For CPU, wait the simulated delay to show the bottleneck
-      if (!useGpu) {
-        await new Promise((r) => setTimeout(r, cpuSimulatedDelayMs));
+      if (res.ok) {
+        const data = await res.json();
+        const backendElapsed =
+          typeof data.elapsed_ms === "number"
+            ? data.elapsed_ms
+            : Math.round(performance.now() - t0);
+        setLastElapsedMs(backendElapsed);
+        setLastAccelerated(Boolean(data.actually_used_gpu));
+        await fetchPriorities();
+      } else {
+        const elapsed = Math.round(performance.now() - t0);
+        setLastElapsedMs(elapsed);
+        setLastAccelerated(false);
       }
-
-      await recomputePromise;
-      const elapsed = Math.round(performance.now() - t0);
-      setLastElapsedMs(elapsed);
-      setLastAccelerated(useGpu);
-      const updated = applyWeightsLocally(priorities, weights);
-      setPriorities(updated);
-      setSelected(updated[0]);
     } catch {
       const elapsed = Math.round(performance.now() - t0);
       setLastElapsedMs(elapsed);
