@@ -20,7 +20,8 @@ import logging
 import os
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from contextlib import suppress
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any
 
@@ -86,16 +87,12 @@ def _ensure_sqlite_schema() -> None:
     except sqlite3.OperationalError:
         pass # Columns probably already exist
         
-    try:
+    with suppress(sqlite3.OperationalError):
         conn.execute("ALTER TABLE submissions ADD COLUMN user_id TEXT")
-    except sqlite3.OperationalError:
-        pass
 
-    try:
+    with suppress(sqlite3.OperationalError):
         conn.execute("ALTER TABLE submissions ADD COLUMN is_duplicate INTEGER DEFAULT 0")
         conn.execute("ALTER TABLE submissions ADD COLUMN duplicate_of TEXT")
-    except sqlite3.OperationalError:
-        pass
 
     conn.commit()
     conn.close()
@@ -110,9 +107,7 @@ def _use_bigquery() -> bool:
     creds = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "")
     gcp_project = os.environ.get("GCP_PROJECT", "")
     # Use BigQuery only if both credentials file and project are explicitly set
-    if creds and os.path.exists(creds) and gcp_project:
-        return True
-    return False
+    return bool(creds and os.path.exists(creds) and gcp_project)
 
 
 @lru_cache(maxsize=1)
@@ -120,6 +115,7 @@ def get_bq_client():
     if not _use_bigquery():
         return None
     from google.cloud import bigquery
+
     from app.config import get_settings
     settings = get_settings()
     return bigquery.Client(project=settings.gcp_project)
@@ -138,12 +134,11 @@ def _table(name: str) -> str:
 def insert_submission(row: dict[str, Any]) -> str:
     """Insert a submission row and return its ID."""
     row.setdefault("id", str(uuid.uuid4()))
-    row.setdefault("created_at", datetime.now(timezone.utc).isoformat())
+    row.setdefault("created_at", datetime.now(UTC).isoformat())
 
     if _use_bigquery():
         try:
             client = get_bq_client()
-            from google.cloud import bigquery
             errors = client.insert_rows_json(_table("submissions"), [row])
             if errors:
                 logger.error("BQ insert errors: %s", errors)
@@ -280,13 +275,12 @@ def get_priorities(constituency: str | None = None, limit: int = 20) -> list[dic
 
 def upsert_priority(row: dict[str, Any]) -> None:
     explicit_id = row.get("priority_id")
-    row.setdefault("computed_at", datetime.now(timezone.utc).isoformat())
+    row.setdefault("computed_at", datetime.now(UTC).isoformat())
 
     if _use_bigquery():
         try:
             row.setdefault("priority_id", str(uuid.uuid4()))
             client = get_bq_client()
-            from google.cloud import bigquery
             errors = client.insert_rows_json(_table("priorities"), [row])
             if errors:
                 logger.error("BQ priority insert errors: %s", errors)
@@ -339,7 +333,7 @@ def replace_priorities(rows: list[dict[str, Any]]) -> None:
 
     conn = _get_sqlite_conn()
     conn.execute("DELETE FROM priorities")
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     for row in rows:
         pid = row.get("priority_id") or f"{row.get('theme_id')}__{row.get('ward_id')}"
         conn.execute(

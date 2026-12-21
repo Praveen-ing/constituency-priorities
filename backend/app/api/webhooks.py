@@ -5,6 +5,8 @@ Parses the Twilio webhook payload and routes to the submission pipeline.
 from __future__ import annotations
 
 import logging
+import uuid
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Form, Request, Response
 from fastapi.responses import PlainTextResponse
@@ -13,11 +15,6 @@ from app.api.submissions import _process_submission_background
 from app.db.bigquery_client import insert_submission
 from app.ingestion.image_pipeline import process_image
 from app.ingestion.text_pipeline import process_text
-from app.nlp.classify import classify_submission
-from app.nlp.extract_entities import extract_entities
-
-import uuid
-from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhook", tags=["webhooks"])
@@ -37,7 +34,7 @@ async def twilio_webhook(
     Twilio sends form-encoded POST with Body, From, and optional MediaUrl fields.
     """
     submission_id = str(uuid.uuid4())
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
 
     source = "whatsapp" if From.startswith("whatsapp:") else "sms"
     media_type = "text"
