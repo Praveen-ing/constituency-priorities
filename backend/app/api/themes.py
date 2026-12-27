@@ -3,8 +3,6 @@ GET /themes — clustered theme list with submission counts.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from fastapi import APIRouter
 
 from app.db.bigquery_client import get_theme_stats

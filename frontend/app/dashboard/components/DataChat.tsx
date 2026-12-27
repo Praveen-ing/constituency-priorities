@@ -66,7 +66,7 @@ export default function DataChat({ priorities }: Props) {
             </div>
             <div>
               <h3 className="font-semibold text-white">Ask the Data</h3>
-              <p className="text-xs text-slate-400">Gemini 1.5 Pro</p>
+              <p className="text-xs text-slate-400">Gemini 2.5 Pro</p>
             </div>
           </div>
 

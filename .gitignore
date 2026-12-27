@@ -63,8 +63,8 @@ htmlcov/
 .ruff_cache/
 
 # ─── Data (large files — use git-lfs or keep out of repo) ───────────────────
-# Comment out if you want to track small CSVs under version control
-# data/public-datasets/*.csv
+*.parquet
+backend/data/submissions_5m.parquet
 
 # ─── Misc ────────────────────────────────────────────────────────────────────
 *.log

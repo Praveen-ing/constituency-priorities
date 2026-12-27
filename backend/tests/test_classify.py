@@ -1,6 +1,7 @@
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-from app.nlp.classify import classify_submission, ClassificationResult
+from app.nlp.classify import check_submission_quality, classify_submission
+
 
 def test_classify_english_water():
     mock_response = MagicMock()
@@ -121,7 +122,6 @@ def test_classify_json_decode_error():
         assert result.facility_type is None
         assert result.location_text is None
 
-from app.nlp.classify import check_submission_quality
 
 def test_check_submission_quality():
     """Test AI Quality Review check."""

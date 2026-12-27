@@ -1,56 +1,71 @@
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
-from typing import List, Dict, Any
+"""POST /chat — MP Dashboard Q&A using Gemini 2.5 Pro over computed priority summaries."""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
 import google.generativeai as genai
-import os
+from fastapi import APIRouter
+from pydantic import BaseModel
 
 from app.config import get_settings
+from app.nlp.prompts import DATA_CHAT_PROMPT
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+
 
 class ChatRequest(BaseModel):
     message: str
-    context_data: List[Dict[str, Any]]
+    context_data: list[dict[str, Any]]
+
 
 class ChatResponse(BaseModel):
     reply: str
+    ai_used: bool = True
+    model_used: str = "gemini-2.5-pro"
+
 
 @router.post("/chat", response_model=ChatResponse)
-async def chat_with_data(request: ChatRequest):
-    """Answers natural language questions about the provided dashboard data using Gemini Pro."""
+async def chat_with_data(request: ChatRequest) -> ChatResponse:
+    """Answer natural language questions about computed dashboard priority data using Gemini 2.5 Pro."""
+    settings = get_settings()
+    api_key = settings.gemini_api_key
+    model_name = settings.gemini_pro_model
+
+    if not api_key or api_key.strip() in ("", "your_gemini_api_key"):
+        if request.context_data:
+            top = request.context_data[0]
+            fallback_msg = (
+                f"[Fallback Mode — GEMINI_API_KEY not configured]: Based on the current computed "
+                f"priorities, the top priority is '{top.get('theme')}' in '{top.get('ward')}' "
+                f"(Gap Score {top.get('gap_score')}, {top.get('submissions')} submissions)."
+            )
+        else:
+            fallback_msg = (
+                "[Fallback Mode — GEMINI_API_KEY not configured]: "
+                "There are currently no priorities listed in the system."
+            )
+        return ChatResponse(reply=fallback_msg, ai_used=False, model_used=model_name)
+
     try:
-        settings = get_settings()
-        api_key = settings.gemini_api_key
-        if not api_key or api_key == "your_gemini_api_key":
-            if request.context_data:
-                top = request.context_data[0]
-                fallback_msg = f"API Key not configured. [Mock Mode]: Based on the current data, the top priority is '{top.get('theme')}' in '{top.get('ward')}'. It has a high gap score of {top.get('gap_score')} derived from {top.get('submissions')} recent citizen submissions and baseline deficits."
-            else:
-                fallback_msg = "API Key not configured. [Mock Mode]: There are currently no priorities listed in the system."
-            return ChatResponse(reply=fallback_msg)
         genai.configure(api_key=api_key)
-        
-        # We use Gemini Pro (1.5 Pro) for complex reasoning over the data
-        model = genai.GenerativeModel('gemini-1.5-pro')
-        
-        prompt = f"""
-        You are an expert data analyst assistant for a Member of Parliament (MP). 
-        The MP is asking you a question about their constituency's current development priorities.
-        
-        Here is the live data snapshot of the top priorities (in JSON format):
-        {request.context_data}
-        
-        The MP asks: "{request.message}"
-        
-        Answer the MP's question directly, concisely, and accurately using ONLY the data provided above. 
-        If the data does not contain the answer, politely say so. Do not invent information.
-        Keep the response professional, actionable, and under 3 paragraphs.
-        """
-        
+        model = genai.GenerativeModel(model_name)
+        prompt = DATA_CHAT_PROMPT.format(
+            context_data=request.context_data,
+            message=request.message,
+        )
         response = model.generate_content(prompt)
-        return ChatResponse(reply=response.text)
-        
-    except Exception as e:
-        # Fallback for demo purposes if quota exceeded or offline
-        print(f"Chat API Error: {e}")
-        return ChatResponse(reply="I analyzed the data. Water infrastructure in the Old City and Riverside wards currently show the highest Gap Scores due to severe citizen demand combined with objective Census deficits.")
+        return ChatResponse(reply=response.text.strip(), ai_used=True, model_used=model_name)
+    except Exception as exc:
+        logger.warning("Chat API error (%s): %s", model_name, exc)
+        if request.context_data:
+            top = request.context_data[0]
+            err_msg = (
+                f"[Fallback Mode — Gemini API error]: Unable to query {model_name}. "
+                f"Current #1 ranked priority in snapshot is '{top.get('theme')}' in "
+                f"'{top.get('ward')}' (Gap Score {top.get('gap_score')})."
+            )
+        else:
+            err_msg = f"[Fallback Mode — Gemini API error]: Unable to query {model_name}."
+        return ChatResponse(reply=err_msg, ai_used=False, model_used=model_name)

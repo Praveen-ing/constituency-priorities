@@ -4,7 +4,6 @@ Pydantic models for themes (clustered submission groups) and priorities (Gap Sco
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -48,7 +47,7 @@ class Priority(BaseModel):
     theme_id: str
     theme_label: str
     ward_id: str
-    ward_name: Optional[str] = None
+    ward_name: str | None = None
     gap_score: float = Field(..., ge=0, le=1)
     breakdown: GapScoreBreakdown
     justification: str = ""    # Gemini 2.5 Pro plain-English explanation
@@ -67,7 +66,7 @@ class PriorityListResponse(BaseModel):
     constituency: str
     total: int
     computed_at: datetime
-    health_score: Optional[ConstituencyHealthScore] = None
+    health_score: ConstituencyHealthScore | None = None
     duplicate_count: int = 0
 
 

@@ -5,18 +5,16 @@ Parses the Twilio webhook payload and routes to the submission pipeline.
 from __future__ import annotations
 
 import logging
+import uuid
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Form, Request, Response
 from fastapi.responses import PlainTextResponse
 
 from app.api.submissions import _process_submission_background
 from app.db.bigquery_client import insert_submission
+from app.ingestion.image_pipeline import process_image
 from app.ingestion.text_pipeline import process_text
-from app.nlp.classify import classify_submission
-from app.nlp.extract_entities import extract_entities
-
-import uuid
-from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhook", tags=["webhooks"])
@@ -36,7 +34,7 @@ async def twilio_webhook(
     Twilio sends form-encoded POST with Body, From, and optional MediaUrl fields.
     """
     submission_id = str(uuid.uuid4())
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
 
     source = "whatsapp" if From.startswith("whatsapp:") else "sms"
     media_type = "text"
@@ -44,10 +42,20 @@ async def twilio_webhook(
     translated_text = process_text(Body) if Body else ""
 
     # Handle media (image) if present
+    extra_fields: dict = {}
     if MediaUrl0 and "image" in MediaContentType0:
         media_type = "image"
         content = MediaUrl0
-        translated_text = f"[Image submitted via {source}]"
+        if MediaUrl0.startswith("gs://"):
+            img_result = process_image(MediaUrl0)
+            translated_text = img_result["translated_text"]
+            extra_fields = {
+                "theme": img_result["theme"],
+                "urgency": img_result["urgency"],
+                "facility_type": img_result["facility_type"],
+            }
+        else:
+            translated_text = f"Image submitted via {source} (manual review required)"
 
     row = {
         "id": submission_id,
@@ -57,6 +65,7 @@ async def twilio_webhook(
         "original_language": "unknown",
         "translated_text": translated_text,
         "source": source,
+        **extra_fields,
     }
 
     insert_submission(row)

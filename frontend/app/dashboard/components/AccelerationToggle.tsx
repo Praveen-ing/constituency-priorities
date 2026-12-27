@@ -53,12 +53,17 @@ export default function AccelerationToggle({ useGpu, onChange, lastElapsedMs, la
           {lastAccelerated ? (
             <>
               <Zap className="w-3 h-3 shrink-0" />
-              <span>NVIDIA cuDF: <strong>{lastElapsedMs}ms</strong> — 5M rows</span>
+              <span>NVIDIA cuDF: <strong>{lastElapsedMs}ms</strong></span>
             </>
           ) : (
             <>
               <Cpu className="w-3 h-3 shrink-0" />
-              <span>Standard pandas: <strong>{lastElapsedMs}ms</strong> — 5M rows</span>
+              <span>
+                {useGpu
+                  ? `Standard pandas (GPU unavailable fallback): `
+                  : `Standard pandas (CPU): `}
+                <strong>{lastElapsedMs}ms</strong>
+              </span>
             </>
           )}
         </div>

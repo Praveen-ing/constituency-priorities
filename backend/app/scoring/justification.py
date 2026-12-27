@@ -5,7 +5,7 @@ This module receives COMPUTED NUMBERS from gap_score.py — it never
 receives raw citizen submissions or raw data. It only explains the score.
 
 Rule from AGENTS.md: Never call Gemini Pro in a per-submission hot path.
-This is called ONCE per priority item (~20 calls per constituency).
+This is called ONCE per ranked priority item (bounded to <= 20 calls per constituency).
 """
 from __future__ import annotations
 
@@ -19,7 +19,11 @@ from app.nlp.prompts import JUSTIFICATION_PROMPT
 logger = logging.getLogger(__name__)
 
 
-def generate_justification(
+def _has_valid_gemini_key(api_key: str) -> bool:
+    return bool(api_key and api_key.strip() and api_key.strip() != "your_gemini_api_key")
+
+
+def generate_justification_with_meta(
     theme_name: str,
     ward_name: str,
     constituency_name: str,
@@ -31,35 +35,22 @@ def generate_justification(
     gap_score: float,
     rank: int,
     total: int,
-) -> str:
+) -> tuple[str, bool]:
     """
     Generate a plain-English justification sentence for a Gap Score result.
 
-    Args:
-        theme_name: Human-readable theme label (e.g. "School Overcrowding")
-        ward_name: Ward or area name
-        constituency_name: Constituency name
-        volume: Number of citizen submissions for this theme+ward
-        days: Time window in days
-        urgency_pct: Percentage of submissions flagged urgent (0-100)
-        deficit_description: Human-readable description of the data deficit
-                             (e.g. "enrollment 142% of capacity")
-        population: Ward population affected
-        gap_score: The computed Gap Score float [0, 1]
-        rank: Rank of this priority
-        total: Total number of priorities in this constituency
     Returns:
-        A single justification sentence (≤30 words).
+        (justification_text, used_live_gemini_pro)
     """
     settings = get_settings()
 
-    # --- Early exit if Gemini API key is not configured ---
-    if not settings.gemini_api_key:
+    if not _has_valid_gemini_key(settings.gemini_api_key):
         logger.debug("GEMINI_API_KEY not set — using template justification")
         level = "HIGH" if gap_score >= 0.65 else "MEDIUM" if gap_score >= 0.40 else "LOW"
         return (
             f"{volume} citizen submissions ({urgency_pct:.0f}% urgent) + {deficit_description} "
-            f"in {ward_name} drives {level} priority rating for {theme_name}."
+            f"in {ward_name} drives {level} priority rating for {theme_name}.",
+            False,
         )
 
     genai.configure(api_key=settings.gemini_api_key)
@@ -87,10 +78,42 @@ def generate_justification(
 
     try:
         response = model.generate_content(prompt)
-        return response.text.strip()
+        return response.text.strip(), True
     except Exception as exc:
         logger.warning("Justification generation failed: %s", exc)
+        level = "HIGH" if gap_score >= 0.65 else "MEDIUM" if gap_score >= 0.40 else "LOW"
         return (
-            f"{volume} citizen submissions and significant supply gap "
-            f"in {ward_name} drive this HIGH priority rating."
+            f"{volume} citizen submissions ({urgency_pct:.0f}% urgent) + {deficit_description} "
+            f"in {ward_name} drives {level} priority rating for {theme_name}.",
+            False,
         )
+
+
+def generate_justification(
+    theme_name: str,
+    ward_name: str,
+    constituency_name: str,
+    volume: int,
+    days: int,
+    urgency_pct: float,
+    deficit_description: str,
+    population: int,
+    gap_score: float,
+    rank: int,
+    total: int,
+) -> str:
+    """Return only the justification string for backward compatibility."""
+    text, _ = generate_justification_with_meta(
+        theme_name=theme_name,
+        ward_name=ward_name,
+        constituency_name=constituency_name,
+        volume=volume,
+        days=days,
+        urgency_pct=urgency_pct,
+        deficit_description=deficit_description,
+        population=population,
+        gap_score=gap_score,
+        rank=rank,
+        total=total,
+    )
+    return text

@@ -11,11 +11,11 @@ This populates:
 """
 from __future__ import annotations
 
+import os
+import random
 import sqlite3
 import uuid
-from datetime import datetime, timezone, timedelta
-import random
-import os
+from datetime import UTC, datetime, timedelta
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "data", "local_dev.sqlite3")
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
@@ -123,7 +123,7 @@ def seed():
     """)
 
     # Insert submissions
-    base_time = datetime.now(timezone.utc) - timedelta(days=30)
+    base_time = datetime.now(UTC) - timedelta(days=30)
     rows = []
     for theme, ward, content, urgency in SAMPLE_SUBMISSIONS:
         ts = base_time + timedelta(hours=random.randint(0, 720))
@@ -157,7 +157,7 @@ def seed():
         conn.execute("INSERT INTO themes VALUES (?,?,?,?)", (theme_id, label, count, avg_urgency))
 
     # Insert priorities
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     for p in PRE_COMPUTED_PRIORITIES:
         conn.execute("""INSERT INTO priorities 
             (priority_id, theme_id, ward_id, gap_score, citizen_volume_norm,

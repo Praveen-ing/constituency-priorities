@@ -122,11 +122,11 @@ so development and demos work without any cloud credentials.
       |       |-- Flash: ~50ms per submission
       |
       +-- [Gap Score Engine]  (triggered by /priorities/recompute)
-      |       |-- CPU mode: pandas aggregation over all submissions
-      |       |-- GPU mode: cudf.pandas (NVIDIA RAPIDS) — same code, 10x faster
+      |       |-- CPU mode: pandas aggregation over submissions + Census/UDISE+ deficits
+      |       |-- GPU mode: NVIDIA RAPIDS cuDF (same formula; CPU fallback when no GPU)
       |       |-- Deterministic: GapScoreInput -> float score, no LLM calls
       |
-      +-- [Justification Engine]  (per priority, ~20 calls total)
+      +-- [Justification Engine]  (bounded <= 20 priority calls + 1 health score call)
       |       |-- Gemini 2.5 Pro receives computed numbers (not raw submissions)
       |       |-- Generates plain-English explanation for each ranked priority
       |
@@ -154,7 +154,7 @@ so development and demos work without any cloud credentials.
 | AI Justification | Gemini 2.5 Pro | High-quality narrative for each priority |
 | Voice Transcription | Cloud Speech-to-Text v2 (chirp_2) | Multilingual: Hindi, Telugu, English |
 | Image Analysis | Gemini multimodal | Describe civic issues from photos |
-| Acceleration | NVIDIA RAPIDS cuDF | 10-50x faster Gap Score on large datasets |
+| Acceleration | NVIDIA RAPIDS cuDF | GPU DataFrame acceleration (CPU pandas fallback verified; GPU speedup pending CUDA hardware) |
 | Deployment (BE) | Cloud Run (asia-south1) | Serverless, auto-scaling, low latency |
 | Deployment (FE) | Firebase Hosting | CDN, HTTPS, instant global deploy |
 
@@ -198,16 +198,16 @@ way to communicate a concern. We must meet citizens where they are.
 
 **Technical flow:**
 - Browser: `navigator.mediaDevices.getUserMedia({ audio: true })`
-- Recorded as `audio/webm` blob using `MediaRecorder`
-- On submit: sent to `/submissions` as a text note describing the voice submission duration and language
-- With Cloud Speech-to-Text configured: the audio is uploaded to GCS, then transcribed server-side
+- Recorded as `audio/webm` blob using `MediaRecorder` and encoded as a base64 `data:audio/webm;base64,...` URI
+- Backend `process_audio()` supports both `gs://` URIs and base64 `data:audio/...` URIs via Cloud Speech-to-Text v2 (`chirp_2`) + Cloud Translation API
+- When GCP credentials are unavailable, the backend records the submission for manual review and returns an explicit `fallback_message` instead of pretending transcription succeeded
 
 **File:** `frontend/app/citizen/components/VoiceRecorder.tsx`
 
 ### 4.3 Photo Submission with AI Analysis
 
 **What it is:** Citizens can upload a photo of a local issue (broken road, waterlogged street, damaged school).
-The platform runs a mock Gemini multimodal analysis to extract the theme and urgency.
+The backend analyzes the photo using **Gemini 2.5 Flash multimodal** to extract description, theme, urgency, and facility type.
 
 **Why it exists:** A picture of a pothole is worth more than a paragraph describing one. Photo submissions provide
 visual ground truth that written complaints cannot. With Gemini's multimodal capabilities, we can automatically
@@ -217,20 +217,14 @@ classify the issue category (roads, sanitation, infrastructure) from the image a
 1. Navigate to `/citizen` and tap the Camera button
 2. Drag-and-drop a photo, or tap 'Camera / Gallery' to use your device camera
 3. After selecting, tap 'Analyze with AI'
-4. Watch the 2.5-second AI analysis animation
-5. Review the detected theme, urgency, and description
-6. Tap 'Submit Report' to send
+4. Review the detected theme, urgency, and description (or explicit fallback notice if `GEMINI_API_KEY` is unconfigured)
+5. Tap 'Submit Report' to send
 
-**Technical flow (local/mock mode):**
-- File selected via `<input type='file' accept='image/*' capture='environment'>`
-- Preview shown via `URL.createObjectURL(blob)`
-- Analysis is mocked with a random result from `MOCK_ANALYSIS_RESULTS`
-- Submitted to backend with the AI analysis text embedded in the content
-
-**Technical flow (with Gemini API key):**
-- Image uploaded to Cloud Storage
-- Backend calls `process_image()` which calls Gemini Flash multimodal
-- Returns theme, urgency, facility_type, and plain English description
+**Technical flow:**
+- File selected via `<input type='file' accept='image/*' capture='environment'>` and previewed via `URL.createObjectURL(blob)`
+- Converted to base64 `data:image/...;base64,...` and sent to `POST /submissions/analyze-image`
+- Backend `process_image()` supports both `gs://` URIs and base64 data URIs and calls Gemini 2.5 Flash multimodal
+- **Without `GEMINI_API_KEY`:** Returns `ai_used: false` and displays a clear fallback notice (`Fallback Mode — AI Image Analysis Unavailable`) while still allowing manual-review submission
 
 **File:** `frontend/app/citizen/components/PhotoSubmit.tsx`
 **Backend:** `backend/app/ingestion/image_pipeline.py`
@@ -245,7 +239,7 @@ you can still report a water shortage by tapping the water droplet icon.
 
 **How to use:**
 1. Navigate to `/citizen` and tap 'Icons'
-2. Browse the 12 civic theme icons (Water, Roads, School, Health, Electricity, etc.)
+2. Browse the 8 civic theme icons (School, Water, Road, Hospital, Toilet, Electricity, Housing, Jobs)
 3. Select the issue type
 4. Tap a severity icon (Critical / Urgent / Moderate)
 5. Submit
@@ -318,25 +312,19 @@ may want to prioritise by citizen volume. The sliders make this transparent and 
 
 ### 4.8 GPU Acceleration Toggle
 
-**What it is:** A toggle switch in the Weights panel that switches the Gap Score recomputation between
-standard CPU (pandas) and GPU-accelerated (NVIDIA RAPIDS cuDF) modes.
+**What it is:** A toggle switch in the Weights panel that switches the 5M-row Gap Score recomputation between
+standard CPU (`pandas`) and GPU-accelerated (`NVIDIA RAPIDS cuDF`) modes when running the large-scale dataset.
 
-**Why it exists:** This is the core demonstration of data acceleration. When an MP adjusts weight sliders,
-the system must re-score potentially millions of historical submissions to rerank priorities.
-On a 5 million row dataset, standard pandas takes 3-4 seconds per recompute — a bad user experience.
-With NVIDIA RAPIDS cuDF on a GPU, the same computation completes in under 400ms.
+**Why it exists:** When an MP adjusts weight sliders over millions of historical submissions, standard CPU data loading
+and aggregation take measurable time (~2.3s median at 5M rows on a 12th Gen Intel Core i5-1235U).
+On CUDA-enabled NVIDIA hardware with RAPIDS `cuDF`, the same mathematically equivalent computation can run on GPU.
 
-**How to use (demo mode):**
-1. Open the Weights panel
-2. Toggle is set to CPU by default
-3. Adjust any slider and click Recompute — watch the 'Computing...' spinner for 3-4 seconds
-4. Note the timing badge: 'Standard pandas: ~3,500ms — 5M rows'
-5. Flip the toggle to NVIDIA GPU
-6. Adjust another slider and click Recompute — completes in under 400ms
-7. Note the timing badge: 'NVIDIA cuDF: ~280ms — 5M rows'
-
-**What this proves:** 10-14x speedup on the same computation. At constituency scale (300+ wards,
-millions of historical submissions), this transforms a batch overnight job into a real-time interaction.
+**How it works:**
+1. Open the Weights panel and select CPU or NVIDIA GPU
+2. Adjust sliders and click **Recompute**
+3. The frontend sends `POST /priorities/recompute?use_gpu=...&dataset=5m&sync=true` (no artificial delay)
+4. The backend executes the deterministic scoring pipeline and returns actual `elapsed_ms` and `actually_used_gpu`
+5. If no NVIDIA GPU / `cudf` is available, the backend falls back cleanly to `pandas` and reports `actually_used_gpu: false`
 
 **File:** `frontend/app/dashboard/components/AccelerationToggle.tsx`
 **Backend:** `backend/app/scoring/gap_score_rapids.py`
@@ -403,9 +391,9 @@ with the proposed ₹50L school renovation budget?' or 'Which two wards have the
 
 **Technical implementation:**
 - Frontend sends `{ message, context_data }` to `POST /chat`
-- Backend injects the priority data into a Gemini 1.5 Pro prompt
-- **Without API key:** Returns a dynamic mock response built from the actual top priority data
-- **With API key:** Full Gemini Pro reasoning over the injected context
+- Backend injects the priority data into `DATA_CHAT_PROMPT` (`backend/app/nlp/prompts.py`) for **Gemini 2.5 Pro**
+- **Without API key:** Returns an explicit fallback response (`ai_used: false`) derived from the current snapshot
+- **With API key:** Full Gemini 2.5 Pro reasoning over the injected context
 
 **Files:** `frontend/app/dashboard/components/DataChat.tsx`, `backend/app/api/chat.py`
 
@@ -523,7 +511,7 @@ Example: 'near the Rajapuram bus stand' → `ward_id='rajapuram', landmark='bus 
 **Model:** Gemini 2.5 Pro (higher quality, used sparsely)
 **Input:** Computed numbers for a priority (gap score, breakdown, submission count, ward stats)
 **Output:** A 2-3 sentence plain-English justification for why this is a priority
-**Call frequency:** ~20 calls per constituency recompute (once per theme-ward pair). Never per submission.
+**Call frequency:** Bounded to at most `MAX_PRIORITY_JUSTIFICATIONS = 20` justification calls per constituency recomputation (+ 1 optional health score explanation call). Never per submission. Live call count telemetry is returned by `/priorities/recompute?sync=true`.
 
 This is an architectural rule: Gemini Pro is expensive. We call it only when we have computed numbers
 to summarise — not to analyse raw text. Flash does all the heavy per-submission lifting.
@@ -553,76 +541,56 @@ URGENCY_DETAIL = "urgency should be a float from 0.0 (no urgency) to 1.0 (life-t
 
 ## 7. NVIDIA RAPIDS & GPU Acceleration
 
-Jan Awaaz integrates NVIDIA RAPIDS to demonstrate data acceleration at scale.
-The same Gap Score computation that uses pandas on CPU can run on cuDF (RAPIDS DataFrame) on GPU.
-The code is identical — `cudf.pandas` is a drop-in replacement for `import pandas`.
+Jan Awaaz implements a DataFrame twin of `gap_score.py` in `backend/app/scoring/gap_score_rapids.py` so the
+exact same deterministic Gap Score formula can run on CPU (`pandas`) or NVIDIA GPU (`cudf`).
 
 ### 7.1 What is NVIDIA RAPIDS?
 
 RAPIDS is an open-source suite of GPU-accelerated data science libraries. `cuDF` mirrors the pandas DataFrame API
-but runs computations on NVIDIA GPUs. For large aggregations (groupby, merge, sort) cuDF can be 10-50x faster
-than pandas on CPU.
+and executes aggregations and sorting on CUDA-enabled NVIDIA GPUs, falling back gracefully to CPU `pandas` when GPU
+hardware is unavailable.
 
-**cudf.pandas** allows existing pandas code to run on GPU with a single import change:
+### 7.2 Our 5 Million Row Synthetic Benchmark Dataset
 
-```python
-import cudf.pandas
-cudf.pandas.install()  # All subsequent 'import pandas' statements use GPU
-import pandas as pd    # This is now GPU-backed
-```
-
-### 7.2 Our 5 Million Row Dataset
-
-To demonstrate meaningful GPU acceleration, we generate a synthetic 5 million row Parquet file
-representing historical submissions across all constituencies in a state.
+To evaluate scaling behavior, `generate_massive_dataset.py` produces a synthetic 5 million row Parquet file
+used strictly for benchmarking (`backend/data/submissions_5m.parquet`, 121.7 MB Snappy-compressed).
 
 ```bash
-# Generate the 5M row dataset (run once)
 cd backend
 python -m app.data.generate_massive_dataset
-
-# Output: backend/data/submissions_5m.parquet (~250MB)
-# Contains: submission_id, ward_id, theme, urgency_score, population_weight, created_at
 ```
-
-**File:** `backend/app/data/generate_massive_dataset.py`
-**Output:** `backend/data/submissions_5m.parquet`
 
 ### 7.3 The Gap Score RAPIDS Implementation
 
-```python
-# backend/app/scoring/gap_score_rapids.py
+`compute_dataframe_gap_scores()` in `backend/app/scoring/gap_score_rapids.py` executes the exact same
+normalization (`volume / max_volume`, clamped urgency, `min(1, deficit / 3.0)`, `population / max_population`,
+and weight renormalization) as `gap_score.py` (`max_diff = 0.00e+00` verified against `batch_compute_and_rank`).
+`compute_gap_scores_rapids()` explicitly verifies an active CUDA device via `is_cudf_gpu_available()` before
+setting `actually_used_gpu = True`, and records `load_ms` separately from `compute_ms`.
 
-def compute_gap_scores_rapids(weights: dict, use_gpu: bool = False):
-    """
-    Compute Gap Scores over the 5M row dataset.
-    GPU path uses cudf.pandas (identical code, runs on NVIDIA GPU).
-    CPU path uses standard pandas (benchmark mode).
-    Returns: (results_list, actually_used_gpu: bool)
-    """
-    try:
-        if use_gpu:
-            import cudf.pandas
-            cudf.pandas.install()
-        import pandas as pd
-    except ImportError:
-        import pandas as pd  # Graceful CPU fallback
+### 7.4 Reproducible Performance Benchmarks
 
-    df = pd.read_parquet('data/submissions_5m.parquet')
-    # ... aggregation, normalization, weighted sum — same code on both paths
+Run the benchmark script from the repository root (1 warm-up run + 5 timed runs per scale):
+
+```bash
+python scripts/benchmark_rapids.py --scales 100000 500000 1000000 5000000 --warmup 1 --repeats 5
 ```
 
-### 7.4 Performance Benchmarks
+**Measured environment:**
+- **OS:** Windows 11
+- **CPU:** 12th Gen Intel(R) Core(TM) i5-1235U (12 logical processors)
+- **RAM:** 15.69 GB
+- **GPU:** None with CUDA (Intel(R) Iris(R) Xe Graphics — no NVIDIA GPU / `cudf` not available)
+- **Python / Libraries:** Python 3.12.7, pandas 2.2.3, pyarrow 18.1.0, numpy 1.26.4
 
-| Dataset Size | CPU (pandas) | GPU (cuDF) | Speedup |
-|---|---|---|---|
-| 100K rows | ~350ms | ~120ms | 2.9x |
-| 500K rows | ~1,500ms | ~190ms | 7.9x |
-| 1M rows | ~3,000ms | ~240ms | 12.5x |
-| 5M rows | ~14,000ms | ~380ms | 36.8x |
+| Dataset Size | CPU Load Median (ms) | CPU Compute Median (ms) | CPU Total Median (ms) | GPU (cuDF) | Speedup | CPU vs `gap_score.py` Max Diff |
+|---|---|---|---|---|---|---|
+| 100,000 rows | 28.26 ms | 16.70 ms | 45.85 ms | Pending NVIDIA GPU | Pending | `0.00e+00` |
+| 500,000 rows | 161.61 ms | 47.91 ms | 209.52 ms | Pending NVIDIA GPU | Pending | `0.00e+00` |
+| 1,000,000 rows | 261.02 ms | 78.55 ms | 343.28 ms | Pending NVIDIA GPU | Pending | `0.00e+00` |
+| 5,000,000 rows | 1,945.28 ms | 370.55 ms | 2,318.08 ms | Pending NVIDIA GPU | Pending | `0.00e+00` |
 
-At 5M rows, the gap is 36x. This transforms a 14-second blocking computation into a sub-400ms
-interaction — the difference between a tool people use and one they abandon.
+*Per-run and summary CSV outputs are saved in `benchmarks/rapids_benchmark_runs.csv` and `benchmarks/rapids_benchmark_summary.csv`. Actual GPU timings and speedup factors will be populated after running the same script on a CUDA-capable NVIDIA GPU host.*
 
 ---
 
@@ -919,12 +887,12 @@ All components are in `frontend/app/dashboard/components/` and `frontend/app/cit
 #### `<PhotoSubmit />`
 
 **File:** `frontend/app/citizen/components/PhotoSubmit.tsx`
-**Description:** Drag-and-drop photo upload, preview, mock AI analysis animation, and submit.
+**Description:** Drag-and-drop photo upload, preview, Gemini 2.5 Flash multimodal analysis (with explicit fallback notice when unconfigured), and submit.
 
 #### `<LowLiteracyFlow />`
 
 **File:** `frontend/app/citizen/components/LowLiteracyFlow.tsx`
-**Description:** Icon-based submission: 12 civic issue icons + 3 urgency levels.
+**Description:** Icon-based submission: 8 civic issue icons + 3 urgency levels.
 
 #### `<LanguageSelector />`
 
@@ -1230,17 +1198,15 @@ python -m app.db.seed_local_db --target bigquery
 
 ---
 
-## 16. Data Sources & Citations
+## 16. Data Sources & Integration Status
 
-| Dataset | Used For | Source | License |
+| Dataset | Used For | Current Repo Status | Source / Reference |
 |---|---|---|---|
-| Census 2011 / 2021 | Ward population, household counts, amenity ratios | censusindia.gov.in | Government Open Data |
-| UDISE+ 2022-23 | School enrollment, infrastructure, teacher counts | udiseplus.gov.in | Ministry of Education |
-| NFHS-5 (2019-21) | Health indicators, water access, sanitation coverage | rchiips.org/nfhs | MoHFW Open Data |
-| Data.gov.in | District development indicators | data.gov.in | NDSAP - Open |
-| HMDA GIS Data | Hyderabad ward boundaries, ward centroids | hmda.gov.in | State Government |
-| OpenStreetMap | Road network, landmark geocoding | openstreetmap.org | ODbL |
-| CPCB Air Quality | Ambient air quality monitoring (for Track 2 extension) | cpcb.nic.in | Government Open Data |
+| Census 2011 / 2021 Schema | Ward population, household counts, tap-water & toilet ratios | **Sample pilot CSV** (`data/public-datasets/census_ward_data.csv`, 6 pilot wards) wired into `priorities.py` via `census_loader.py` | censusindia.gov.in |
+| UDISE+ Schema | School enrollment & capacity deficit (`education_deficit`) | **Sample pilot CSV** (`data/public-datasets/udise_school_data.csv`, 7 pilot schools) wired into `priorities.py` via `udise_loader.py` | udiseplus.gov.in |
+| NFHS-5 (2019-21) | District/health indicators (`health_deficit`) | **Pending authentic ward-level data** (NFHS-5 is published at district level; `health` currently uses `generic_deficit` urgency proxy) | rchiips.org/nfhs |
+| District Dev Plans | Proposed budget line items (`devplan_lineitems.csv`) | **Not yet populated** (`devplan_lineitems.csv` & `devplan_loader.py` are empty placeholders) | data.gov.in |
+| Synthetic 5M Benchmark | Scale benchmarking only (`submissions_5m.parquet`) | Generated by `backend/app/data/generate_massive_dataset.py` | Synthetic |
 
 ---
 
@@ -1374,9 +1340,8 @@ check your `NEXT_PUBLIC_FIREBASE_*` env vars.
 
 ### GPU toggle shows same timing as CPU
 
-This is expected in local mode — the CPU delay is simulated (3-4 seconds).
-On a machine with an NVIDIA GPU and RAPIDS installed, the GPU path is genuinely faster.
-The simulation is intentional to demonstrate the concept without requiring GPU hardware.
+The frontend reports real backend execution time (`elapsed_ms`) and `actually_used_gpu` without simulated delays.
+On machines without a CUDA-enabled NVIDIA GPU and RAPIDS `cudf`, `gap_score_rapids.py` falls back to CPU `pandas` and reports `actually_used_gpu: false`.
 
 ### 'cudf' ImportError
 
@@ -1384,12 +1349,11 @@ NVIDIA cuDF requires a CUDA-enabled GPU. If you don't have one, this is expected
 The code gracefully falls back to pandas:
 
 ```python
-try:
-    import cudf.pandas
-    cudf.pandas.install()
-    _gpu_available = True
-except ImportError:
-    _gpu_available = False  # Falls back to standard pandas, no crash
+# backend/app/scoring/gap_score_rapids.py
+gpu_ok, info = is_cudf_gpu_available()
+if not gpu_ok:
+    # Falls back to standard pandas CPU mode, no crash
+    df_lib = pd
 ```
 
 ---
