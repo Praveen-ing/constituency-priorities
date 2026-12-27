@@ -1382,17 +1382,11 @@ if not gpu_ok:
 
 ## 22. License & Acknowledgements
 
-**License:** MIT License. See `LICENSE` for details.
-
 **Acknowledgements:**
 - Google Cloud & Firebase for the core infrastructure
 - NVIDIA RAPIDS team for the cuDF open-source library
 - Google AI Studio for the Gemini API
 - Census of India, UDISE+, NFHS for open public datasets
 - The FastAPI, Next.js, and Tailwind CSS communities
-
-**Project Maintainer:** Nethavath Praveen, IIIT Hyderabad
-
----
 
 *Jan Awaaz is built for the people. By the people. With data.*
