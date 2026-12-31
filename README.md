@@ -154,7 +154,7 @@ so development and demos work without any cloud credentials.
 | AI Justification | Gemini 2.5 Pro | High-quality narrative for each priority |
 | Voice Transcription | Cloud Speech-to-Text v2 (chirp_2) | Multilingual: Hindi, Telugu, English |
 | Image Analysis | Gemini multimodal | Describe civic issues from photos |
-| Acceleration | NVIDIA RAPIDS cuDF | GPU DataFrame acceleration (CPU pandas fallback verified; GPU speedup pending CUDA hardware) |
+| Acceleration | NVIDIA RAPIDS cuDF | GPU DataFrame acceleration with successful CUDA benchmark validation; CPU pandas fallback supported |
 | Deployment (BE) | Cloud Run (asia-south1) | Serverless, auto-scaling, low latency |
 | Deployment (FE) | Firebase Hosting | CDN, HTTPS, instant global deploy |
 
@@ -312,20 +312,28 @@ may want to prioritise by citizen volume. The sliders make this transparent and 
 
 ### 4.8 GPU Acceleration Toggle
 
-**What it is:** A toggle switch in the Weights panel that switches the 5M-row Gap Score recomputation between
-standard CPU (`pandas`) and GPU-accelerated (`NVIDIA RAPIDS cuDF`) modes when running the large-scale dataset.
+**What it is:** A toggle switch in the Weights panel that switches the 5M-row Gap Score recomputation between standard CPU (`pandas`) and GPU-accelerated (`NVIDIA RAPIDS cuDF`) modes when running the large-scale dataset.
 
-**Why it exists:** When an MP adjusts weight sliders over millions of historical submissions, standard CPU data loading
-and aggregation take measurable time (~2.3s median at 5M rows on a 12th Gen Intel Core i5-1235U).
-On CUDA-enabled NVIDIA hardware with RAPIDS `cuDF`, the same mathematically equivalent computation can run on GPU.
+**Why it exists:** When an MP adjusts weight sliders over millions of historical submissions, standard CPU data loading and aggregation take measurable time (~2.3s median at 5M rows on a 12th Gen Intel Core i5-1235U). On CUDA-enabled NVIDIA hardware with RAPIDS `cuDF`, the same mathematically equivalent computation can run on GPU.
 
 **How it works:**
-1. Open the Weights panel and select CPU or NVIDIA GPU
-2. Adjust sliders and click **Recompute**
-3. The frontend sends `POST /priorities/recompute?use_gpu=...&dataset=5m&sync=true` (no artificial delay)
-4. The backend executes the deterministic scoring pipeline and returns actual `elapsed_ms` and `actually_used_gpu`
-5. If no NVIDIA GPU / `cudf` is available, the backend falls back cleanly to `pandas` and reports `actually_used_gpu: false`
+1. Open the Weights panel and select CPU or NVIDIA GPU.
+2. Adjust sliders and click **Recompute**.
+3. The frontend sends `POST /priorities/recompute?use_gpu=...&dataset=5m&sync=true` (no artificial delay).
+4. The backend executes the deterministic scoring pipeline and returns actual `elapsed_ms` and `actually_used_gpu`.
+5. If no NVIDIA GPU or `cudf` is available, the backend falls back cleanly to `pandas` and reports `actually_used_gpu: false`.
 
+**GPU Benchmark Validation:**
+
+The GPU acceleration was successfully benchmarked using an NVIDIA Tesla T4 GPU with RAPIDS cuDF version 26.06.00.
+
+Benchmark results confirmed that:
+- GPU acceleration successfully executed the Gap Score recomputation pipeline.
+- Numerical validation passed for all six tested dataset sizes (1K, 10K, 100K, 500K, 1M, and 5M rows).
+- For the 5-million-row dataset, the NVIDIA Tesla T4 achieved **13.953x compute speedup** and **6.200x end-to-end speedup** compared to CPU execution.
+- CPU fallback remains available when NVIDIA CUDA hardware or RAPIDS cuDF is unavailable.
+
+These results demonstrate that GPU acceleration provides significant performance improvements for large-scale datasets while maintaining numerical consistency with CPU execution.
 **File:** `frontend/app/dashboard/components/AccelerationToggle.tsx`
 **Backend:** `backend/app/scoring/gap_score_rapids.py`
 
@@ -576,24 +584,47 @@ Run the benchmark script from the repository root (1 warm-up run + 5 timed runs 
 python scripts/benchmark_rapids.py --scales 100000 500000 1000000 5000000 --warmup 1 --repeats 5
 ```
 
-**Measured environment:**
-- **OS:** Windows 11
-- **CPU:** 12th Gen Intel(R) Core(TM) i5-1235U (12 logical processors)
-- **RAM:** 15.69 GB
-- **GPU:** None with CUDA (Intel(R) Iris(R) Xe Graphics — no NVIDIA GPU / `cudf` not available)
-- **Python / Libraries:** Python 3.12.7, pandas 2.2.3, pyarrow 18.1.0, numpy 1.26.4
+### Benchmark Environment
 
-| Dataset Size | CPU Load Median (ms) | CPU Compute Median (ms) | CPU Total Median (ms) | GPU (cuDF) | Speedup | CPU vs `gap_score.py` Max Diff |
-|---|---|---|---|---|---|---|
-| 100,000 rows | 28.26 ms | 16.70 ms | 45.85 ms | Pending NVIDIA GPU | Pending | `0.00e+00` |
-| 500,000 rows | 161.61 ms | 47.91 ms | 209.52 ms | Pending NVIDIA GPU | Pending | `0.00e+00` |
-| 1,000,000 rows | 261.02 ms | 78.55 ms | 343.28 ms | Pending NVIDIA GPU | Pending | `0.00e+00` |
-| 5,000,000 rows | 1,945.28 ms | 370.55 ms | 2,318.08 ms | Pending NVIDIA GPU | Pending | `0.00e+00` |
+- GPU: NVIDIA Tesla T4 (15,360 MiB)
+- cuDF Version: 26.06.00
+- Benchmark Runs: 5 runs per dataset size
+- Timing: Median values across 5 runs
+- Numerical Validation: PASS for all dataset sizes
+- Tolerance: rtol = 1e-5, atol = 1e-5
 
-*Per-run and summary CSV outputs are saved in `benchmarks/rapids_benchmark_runs.csv` and `benchmarks/rapids_benchmark_summary.csv`. Actual GPU timings and speedup factors will be populated after running the same script on a CUDA-capable NVIDIA GPU host.*
+### GPU vs CPU Benchmark Results
 
----
+| Rows | CPU Load (ms) | CPU Compute (ms) | CPU Total (ms) | GPU H2D (ms) | GPU Compute (ms) | GPU Total (ms) | Compute Speedup | End-to-End Speedup |
+|------|--------------:|-----------------:|---------------:|-------------:|-----------------:|---------------:|----------------:|-------------------:|
+| 1,000 | 3.003 | 16.337 | 19.340 | 7.995 | 25.316 | 32.518 | 0.645x | 0.595x |
+| 10,000 | 4.943 | 17.061 | 21.936 | 8.208 | 24.671 | 32.992 | 0.692x | 0.665x |
+| 100,000 | 28.663 | 26.468 | 56.091 | 14.981 | 23.239 | 38.195 | 1.139x | 1.469x |
+| 500,000 | 262.069 | 116.260 | 376.939 | 76.692 | 30.694 | 107.387 | 3.788x | 3.510x |
+| 1,000,000 | 320.566 | 109.917 | 437.434 | 83.623 | 26.179 | 108.503 | 4.199x | 4.032x |
+| 5,000,000 | 2515.027 | 526.476 | 3032.725 | 452.483 | 37.732 | 489.174 | 13.953x | 6.200x |
 
+### Numerical Accuracy Validation
+
+All six dataset sizes passed numerical validation with zero mismatches.
+
+| Rows | Maximum Absolute Difference | Mean Absolute Difference | Mismatches | Status |
+|------|----------------------------:|-------------------------:|-----------:|--------|
+| 1,000 | 2.38e-08 | 5.56e-09 | 0 | PASS |
+| 10,000 | 1.17e-05 | 1.92e-07 | 0 | PASS |
+| 100,000 | 4.31e-08 | 1.15e-08 | 0 | PASS |
+| 500,000 | 4.24e-08 | 1.13e-08 | 0 | PASS |
+| 1,000,000 | 3.02e-08 | 9.20e-09 | 0 | PASS |
+| 5,000,000 | 3.57e-08 | 1.33e-08 | 0 | PASS |
+
+Benchmark results are saved in:
+
+- `benchmarks/rapids_benchmark_runs.csv`
+- `benchmarks/rapids_benchmark_summary.csv`
+
+> The NVIDIA Tesla T4 GPU achieved up to **13.953x compute speedup** and **6.200x end-to-end speedup** for the 5-million-row dataset compared to CPU execution.
+
+Ye sentence tumhare benchmark ka main result highlight karta hai.
 ## 8. Database Schema
 
 Jan Awaaz uses BigQuery in production and SQLite for local development. The schema is identical.
@@ -1388,5 +1419,7 @@ if not gpu_ok:
 - Google AI Studio for the Gemini API
 - Census of India, UDISE+, NFHS for open public datasets
 - The FastAPI, Next.js, and Tailwind CSS communities
+
+  **Maintainer:** Sanjeevani Pawar ,DYPTC Talsande | Praveen Nethavath ,IIIT HYDRABAD
 
 *Jan Awaaz is built for the people. By the people. With data.*
